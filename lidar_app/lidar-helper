@@ -1,0 +1,69 @@
+#!/usr/bin/python3 -I
+"""The only things the lidar app may do with admin rights.
+
+install.sh copies this to /usr/local/sbin (owned by root, so the app can't change it)
+and lets the app's user run it with sudo, without a password:
+
+    lidar-helper start               start the lidar driver service
+    lidar-helper stop                stop it
+    lidar-helper set-address IP      give eth0 this address (/24), using the "lidar" connection
+"""
+import ipaddress
+import subprocess
+import sys
+
+UNIT = "vanjee-driver.service"
+IFACE = "eth0"
+CONNECTION = "lidar"
+PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")]
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+
+
+def run(*cmd):
+    return subprocess.run(cmd, env=ENV, stdin=subprocess.DEVNULL).returncode
+
+
+def set_address(text):
+    try:
+        ip = ipaddress.IPv4Address(text)
+    except ValueError:
+        sys.exit("Not a valid IPv4 address")
+    if not any(ip in n for n in PRIVATE) or int(ip) & 255 in (0, 255):
+        sys.exit("Not a usable private address")
+
+    settings = ["connection.interface-name", IFACE, "connection.autoconnect", "yes",
+                "connection.autoconnect-priority", "10", "ipv4.method", "manual",
+                "ipv4.addresses", f"{ip}/24", "ipv4.gateway", "", "ipv4.never-default", "yes"]
+    names = subprocess.run(["nmcli", "-g", "NAME", "connection", "show"], env=ENV, text=True,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout.splitlines()
+    if CONNECTION not in names:
+        code = run("nmcli", "connection", "add", "type", "ethernet", "ifname", IFACE, "con-name", CONNECTION,
+                   "ipv4.method", "manual", "ipv4.addresses", f"{ip}/24", "ipv6.method", "disabled")
+        if code:
+            return code
+    code = run("nmcli", "connection", "modify", CONNECTION, *settings)
+    if code:
+        return code
+    try:
+        with open(f"/sys/class/net/{IFACE}/carrier") as f:
+            plugged_in = f.read().strip() == "1"
+    except OSError:
+        plugged_in = False
+    # With no cable, the address is applied when one is plugged in.
+    return run("nmcli", "--wait", "20", "connection", "up", CONNECTION) if plugged_in else 0
+
+
+def main(args):
+    if args == ["start"]:
+        subprocess.run(["systemctl", "reset-failed", UNIT], env=ENV, stdin=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        return run("systemctl", "start", UNIT)
+    if args == ["stop"]:
+        return run("systemctl", "stop", UNIT)
+    if len(args) == 2 and args[0] == "set-address":
+        return set_address(args[1])
+    sys.exit("Usage: lidar-helper start | stop | set-address IP")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

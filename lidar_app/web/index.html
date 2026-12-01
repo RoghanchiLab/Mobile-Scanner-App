@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>LiDAR Scanner</title>
+<style>
+  :root {
+    --bg: #0b0e13; --panel: #151a22ee; --line: #2a323e; --text: #e6e9ee; --muted: #8b95a5;
+    --accent: #3aa0ff; --rec: #ff4d4d; --ok: #3ddc84; --warn: #ffb020;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+
+  #bar { position: fixed; top: 0; left: 0; right: 0; display: flex; gap: 14px; align-items: center;
+    padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; z-index: 2; }
+  #bar .stat { color: var(--muted); white-space: nowrap; }
+  #bar .stat b { color: var(--text); font-weight: 600; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.rec { background: var(--rec); animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  #menus { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  #power { display: flex; gap: 8px; }
+  #scanstart:not(:disabled) { background: #1f8f50; border-color: #1f8f50; color: #fff; }
+  #scanstop:not(:disabled) { background: var(--rec); border-color: var(--rec); color: #fff; }
+  [hidden] { display: none !important; }
+  #menus button { white-space: nowrap; }
+  #menus button.open { border-color: var(--accent); }
+
+  /* --bar and --foot are the heights of the top bar and playback bar, set by viewer.js */
+  .panel { position: fixed; top: calc(var(--bar, 52px) + 8px); right: 10px; width: 320px; max-width: calc(100vw - 20px);
+    max-height: calc(100vh - var(--bar, 52px) - var(--foot, 0px) - 18px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 12px; z-index: 2; }
+  .panel.hidden { display: none; }
+  /* On wide screens, an open panel sits beside the live view instead of covering it */
+  @media (min-width: 1000px) {
+    body.docked canvas, body.docked #nogl { width: calc(100% - 340px); right: auto; }
+    body.docked #banner { left: calc(50% - 170px); max-width: calc(100vw - 360px); }
+  }
+  @media (max-width: 699px) {   /* phones: keep the top bar small */
+    #bar { gap: 6px 10px; padding: 6px 8px; }
+    #scannertext, .roomy { display: none; }
+    #connbox { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    #menus { width: 100%; gap: 6px; flex-wrap: nowrap; }
+    #menus button { flex: 1 1 auto; padding: 8px 4px; overflow: hidden; text-overflow: ellipsis; }
+  }
+  @media (pointer: coarse) {
+    button, select, #connform input { min-height: 44px; }
+    input[type=checkbox] { width: 24px; height: 24px; }
+  }
+  h3 { margin: 14px 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  h3:first-child { margin-top: 0; }
+  button { background: #222a35; color: var(--text); border: 1px solid var(--line); border-radius: 7px;
+    padding: 8px 12px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.rec { background: var(--rec); border-color: var(--rec); color: #fff; }
+  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .row > button { flex: 1; }
+  label { color: var(--muted); }
+  select, input[type=range] { flex: 1; min-width: 0; }
+  input[type=range] { height: 32px; accent-color: var(--accent); }
+  output { min-width: 62px; text-align: right; font-variant-numeric: tabular-nums; }
+  #filterpanel label { min-width: 34px; }
+  select { background: #222a35; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px; font: inherit; }
+
+  #scans { list-style: none; padding: 0; margin: 0; }
+  #scans li { border-top: 1px solid var(--line); padding: 8px 0; }
+  #scans .item { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+  #scans .pick { flex: 1; min-width: 0; text-align: left; }
+  #usb { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
+  #selcount { flex: 1; color: var(--muted); }
+  #connform label { flex: 1; }
+  #connform input { width: 150px; background: #222a35; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 7px; font: inherit; }
+  .good { color: var(--ok); } .bad { color: var(--warn) !important; }
+  #checks div { margin-bottom: 5px; overflow-wrap: anywhere; }
+  #log { max-height: 240px; overflow: auto; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere;
+    background: #0b0e13; border-radius: 6px; padding: 8px; margin: 0; }
+  .qr { text-align: center; margin-bottom: 14px; }
+  .qr img { display: block; width: min(240px, 100%); margin: 0 auto 8px; border-radius: 8px; }
+  .qr b, .qr span { display: block; overflow-wrap: anywhere; }
+  .qr span { color: var(--muted); }
+  #scans .current .pick { border-color: var(--accent); background: #1d3247; }
+  #scans .name { word-break: break-all; display: block; }
+  #scans .meta { color: var(--muted); font-size: 12px; margin-top: 2px; display: block; }
+  #scans .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  #scans .actions button { padding: 4px 9px; font-size: 12px; }
+  .empty { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+
+  #banner { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); background: var(--panel);
+    border: 1px solid var(--accent); border-radius: 10px; padding: 8px 12px; display: none; gap: 10px; align-items: center; z-index: 2;
+    width: max-content; max-width: calc(100vw - 20px); flex-wrap: wrap; justify-content: center; }
+  #player { display: none; gap: 10px; align-items: center; width: 400px; max-width: 100%; }
+  #playtime { min-width: 92px; }
+  #banner span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  #banner button { white-space: nowrap; flex-shrink: 0; }
+  #toast { position: fixed; left: 50%; top: calc(var(--bar, 52px) + 12px); width: max-content; max-width: calc(100vw - 20px); transform: translateX(-50%); background: #222a35; border: 1px solid var(--line);
+    padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 3; }
+  #toast.show { opacity: 1; }
+  #help { color: var(--muted); font-size: 12px; }
+  #nogl { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; padding: 20px;
+    text-align: center; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="nogl">The 3D view isn't working here because WebGL isn't available. The other controls still work, and you can watch the live view on a phone (press Phone).</div>
+
+<div id="bar">
+  <div id="power"><button id="scanstart">▶ Start</button><button id="scanstop">■ Stop</button></div>
+  <span class="stat" id="scannertext"></span>
+  <span class="stat" id="connbox"><span id="dot" class="dot"></span><span id="conn">Connecting…</span></span>
+  <span class="stat">Points <b id="npts">0</b></span>
+  <span class="stat">Rate <b id="fps">0</b> Hz</span>
+  <span class="stat roomy">Disk free <b id="disk">–</b></span>
+  <span class="stat" id="recstat" style="display:none"><span class="dot rec"></span><b id="rectime">0:00</b></span>
+  <div id="menus">
+    <button id="filterbtn" aria-controls="filterpanel">Filter</button>
+    <button id="scansbtn" aria-controls="scanspanel">Files</button>
+    <button id="connbtn" aria-controls="connpanel" hidden>Connection</button>
+    <button id="phonebtn" aria-controls="phonepanel">Phone</button>
+    <button id="toggle" aria-controls="panel">Menu</button>
+  </div>
+</div>
+
+<div id="filterpanel" class="panel hidden">
+  <h3>Distance from the scanner</h3>
+  <div class="row"><label for="mindist">Min</label>
+    <input id="mindist" type="range" min="0" max="960" step="1" value="0"><output id="minval" for="mindist"></output></div>
+  <div class="row"><label for="maxdist">Max</label>
+    <input id="maxdist" type="range" min="40" max="1000" step="1" value="1000"><output id="maxval" for="maxdist"></output></div>
+  <div class="row"><button id="filterreset">Show all points</button></div>
+  <div class="empty">Hides points closer than Min or farther than Max. This only changes the view:
+    snapshots and recordings always save every point.</div>
+</div>
+
+<div id="scanspanel" class="panel hidden">
+  <h3>Files</h3>
+  <div class="row"><button id="scanslive">Live view</button><button id="refresh">Refresh</button></div>
+  <div class="row"><label for="showkind">Show</label>
+    <select id="showkind">
+      <option value="">All scans</option>
+      <option value="bag">Recordings</option>
+      <option value="pcd">Snapshots</option>
+    </select>
+  </div>
+  <div id="usb">
+    <div class="row"><span id="selcount"></span><button id="seldelete">Delete</button></div>
+    <div class="row"><select id="usbdrive" aria-label="USB drive"></select><button id="usbcopy">Copy to USB</button></div>
+    <div id="usbmsg" class="empty" role="status"></div>
+  </div>
+  <div id="savedir" class="empty"></div>
+  <ul id="scans"></ul>
+</div>
+
+<div id="connpanel" class="panel hidden">
+  <h3>Status</h3>
+  <div id="checks"><div id="ckcable"></div><div id="ckaddr"></div><div id="ckdriver"></div><div id="ckdata"></div></div>
+  <h3>Lidar connection settings</h3>
+  <form id="connform" autocomplete="off">
+    <div class="row"><label for="lidar_address">Lidar address</label><input id="lidar_address" inputmode="decimal" required></div>
+    <div class="row"><label for="lidar_msop_port">Lidar port</label><input id="lidar_msop_port" inputmode="numeric" required></div>
+    <div class="row"><label for="host_address">Pi address</label><input id="host_address" inputmode="decimal" required></div>
+    <div class="row"><label for="host_msop_port">Pi port</label><input id="host_msop_port" inputmode="numeric" required></div>
+    <div class="row"><button type="button" id="connreload">Undo changes</button><button id="connsave" class="primary">Save</button></div>
+  </form>
+  <div id="connmsg" role="status"></div>
+  <p class="empty">These must match how the lidar is already set up. This doesn't change any settings on the lidar.
+    "Pi address" is for the lidar cable only, not Wi-Fi.</p>
+  <div class="row"><button id="logbtn">Show driver messages</button></div>
+  <pre id="log" hidden></pre>
+</div>
+
+<div id="phonepanel" class="panel hidden">
+  <h3>View on a phone</h3>
+  <div id="phonelinks"></div>
+  <p class="empty">Scan the code with the phone's camera. Anyone on the same network can use this page to start and stop
+    the scanner and manage files, so use a network you trust. Guest and campus Wi-Fi may block the connection.</p>
+</div>
+
+<div id="panel" class="panel">
+  <h3>Capture</h3>
+  <div class="row">
+    <button id="snap" class="primary">Snapshot (.pcd)</button>
+  </div>
+  <div class="row">
+    <button id="rec">● Start recording</button>
+  </div>
+
+  <h3>View</h3>
+  <div class="row"><label for="color">Color</label>
+    <select id="color">
+      <option value="0">Height (z)</option>
+      <option value="1">Intensity</option>
+      <option value="2">Distance</option>
+      <option value="3">White</option>
+    </select>
+  </div>
+  <div class="row"><label for="size">Point size</label><input id="size" type="range" min="1" max="8" step="0.5" value="2"></div>
+  <div class="row"><label for="grid">Grid</label><input id="grid" type="checkbox" checked></div>
+  <div class="row"><button id="reset">Reset view</button><button id="top">Top view</button></div>
+  <div id="help">Drag to rotate · right-drag or shift-drag to pan · scroll to zoom.<br>
+    Touch: one finger rotates, two fingers pan and pinch to zoom.</div>
+</div>
+
+<div id="banner"><span id="bannertext"></span>
+  <div id="player"><button id="play">Play</button><input id="seek" type="range" min="0" value="0" step="1"
+    aria-label="Position in recording"><output id="playtime" for="seek"></output></div>
+  <button id="backlive" class="primary">Back to live</button></div>
+<div id="toast"></div>
+
+<script src="viewer.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
